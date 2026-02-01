@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flag Battle Arena</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+
+<style>
+body {
+    margin: 0;
+    background-color: #000;
+    color: white;
+    font-family: 'Arial Black', sans-serif;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+}
+
+#phone-frame {
+    width: 100vw;
+    height: 100vh;
+    max-width: 430px;
+    max-height: 850px;
+    background: #000;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+#game-container {
+    position: relative;
+    flex-grow: 1;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+#white-circle {
+    position: absolute;
+    width: 320px;
+    height: 320px;
+    background: #ffffff;
+    border-radius: 50%;
+    z-index: 0;
+}
+
+#elimination-footer {
+    height: 80px;
+    background: #000;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-content: flex-start;
+    gap: 4px;
+    padding: 10px;
+    border-top: 1px solid #222;
+    z-index: 10;
+}
+
+.mini-flag {
+    width: 30px;
+    height: 18px;
+    border: 1px solid #444;
+    object-fit: cover;
+}
+
+#winner-screen {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    background: white;
+    color: black;
+    padding: 30px;
+    border-radius: 20px;
+    text-align: center;
+    display: none;
+    z-index: 100;
+    box-shadow: 0 0 40px #2ecc71;
+}
+
+#winner-flag {
+    width: 100px;
+    margin-bottom: 10px;
+}
+
+#countdown {
+    margin-top: 10px;
+    font-size: 16px;
+    color: #555;
+}
+
+canvas { z-index: 2; position: relative; }
+</style>
+</head>
+<body>
+
+<audio id="popSound" src="https://assets.mixkit.co/active_storage/sfx/3005/3005-preview.mp3" preload="auto"></audio>
+
+<div id="phone-frame">
+<div id="game-container">
+    <div id="white-circle"></div>
+    <div id="canvas-mount"></div>
+
+    <div id="winner-screen">
+        <img id="winner-flag">
+        <h1 id="winner-text"></h1>
+        <p style="color:#2ecc71">WON</p>
+        <div id="countdown">Restarting in 3...</div>
+    </div>
+</div>
+
+<div id="elimination-footer"></div>
+</div>
+
+<script>
+const { Engine, Render, Runner, World, Bodies, Body, Events } = Matter;
+
+/* SOUND */
+const popSound = document.getElementById("popSound");
+document.addEventListener("click", () => {
+    popSound.play().then(()=>popSound.pause());
+}, { once:true });
+
+let lastSoundTime = 0;
+function playPop(){
+    const now = Date.now();
+    if(now - lastSoundTime > 120){
+        popSound.currentTime = 0;
+        popSound.play();
+        lastSoundTime = now;
+    }
+}
+
+/* VOICE */
+function announce(name){
+    const speech = new SpeechSynthesisUtterance(name + " has won the battle");
+    window.speechSynthesis.speak(speech);
+}
+
+/* COUNTRY DATA */
+const countryNames = {
+in:"India", us:"United States", pk:"Pakistan", id:"Indonesia",
+br:"Brazil", ng:"Nigeria", ru:"Russia", mx:"Mexico",
+jp:"Japan", et:"Ethiopia", ph:"Philippines", eg:"Egypt",
+vn:"Vietnam", tr:"Turkey", de:"Germany", ir:"Iran",
+th:"Thailand", fr:"France", gb:"United Kingdom",
+it:"Italy", za:"South Africa", kr:"South Korea",
+es:"Spain", ca:"Canada", pl:"Poland",
+sa:"Saudi Arabia", uz:"Uzbekistan", au:"Australia",
+my:"Malaysia", af:"Afghanistan", pe:"Peru",
+no:"Norway", se:"Sweden", dk:"Denmark",
+ar:"Argentina", cl:"Chile", gr:"Greece",
+nl:"Netherlands", be:"Belgium", pt:"Portugal"
+};
+const countries = Object.keys(countryNames);
+
+/* GAME SETUP */
+const width = 400;
+const height = 400;
+const centerX = width/2;
+const centerY = height/2;
+const ringRadius = 160;
+const gapWidth = 0.55;
+
+let flags = [];
+let gameOver = false;
+
+const engine = Engine.create();
+engine.world.gravity.y = 0;
+
+const render = Render.create({
+    element: document.getElementById('canvas-mount'),
+    engine,
+    options: { width, height, wireframes:false, background:'transparent' }
+});
+
+/* GREEN WALL */
+const segments = [];
+const totalSegments = 100;
+for (let i=0;i<totalSegments;i++){
+    const angle = (i/totalSegments)*Math.PI*2;
+    if(angle>0 && angle<gapWidth) continue;
+
+    const part = Bodies.rectangle(0,0,26,22,{
+        isStatic:true,
+        restitution:0.9,
+        render:{fillStyle:'#2ecc71'}
+    });
+    segments.push(part);
+    World.add(engine.world, part);
+}
+
+/* FLAGS (FASTER INITIAL SPEED) */
+countries.forEach(code=>{
+    const f = Bodies.rectangle(centerX, centerY, 32, 20, {
+        restitution:0.5,
+        frictionAir:0.02,
+        render:{
+            sprite:{
+                texture:`https://flagcdn.com/w80/${code}.png`,
+                xScale:0.4, yScale:0.4
+            }
+        },
+        label:code
+    });
+
+    Body.setVelocity(f, {
+        x:(Math.random()-0.5)*5,
+        y:(Math.random()-0.5)*5
+    });
+
+    flags.push(f);
+    World.add(engine.world, f);
+});
+
+/* ROTATE WALL (FASTER) */
+let rotationAngle = 0;
+Events.on(engine,'beforeUpdate',()=>{
+    if(gameOver) return;
+    rotationAngle += 0.02;   // earlier 0.012
+
+    segments.forEach((seg,i)=>{
+        const angle = (i/totalSegments)*Math.PI*2 + rotationAngle;
+        Body.setPosition(seg,{
+            x:centerX + Math.cos(angle)*ringRadius,
+            y:centerY + Math.sin(angle)*ringRadius
+        });
+        Body.setAngle(seg,angle);
+    });
+});
+
+/* COLLISION SOUND */
+Events.on(engine,"collisionStart", event=>{
+    event.pairs.forEach(pair=>{
+        const a = pair.bodyA;
+        const b = pair.bodyB;
+        if(
+            (flags.includes(a) && segments.includes(b)) ||
+            (flags.includes(b) && segments.includes(a))
+        ){
+            playPop();
+        }
+    });
+});
+
+/* COUNTDOWN */
+function startCountdown(){
+    let time = 3;
+    const cd = document.getElementById("countdown");
+
+    const interval = setInterval(()=>{
+        cd.innerText = "Restarting in " + time + "...";
+        time--;
+        if(time < 0){
+            clearInterval(interval);
+            location.reload();
+        }
+    },1000);
+}
+
+/* UPDATE LOOP (FASTER CIRCULAR FORCE) */
+Events.on(engine,'afterUpdate',()=>{
+    if(gameOver) return;
+
+    for(let i=flags.length-1;i>=0;i--){
+        const f = flags[i];
+        const dx = f.position.x - centerX;
+        const dy = f.position.y - centerY;
+
+        const tx = -dy;
+        const ty = dx;
+        const mag = Math.sqrt(tx*tx + ty*ty) || 1;
+
+        Body.applyForce(f, f.position, {
+            x:(tx/mag)*0.0015,   // earlier 0.0008
+            y:(ty/mag)*0.0015
+        });
+
+        const d = Math.hypot(dx,dy);
+        if(d > ringRadius + 50){
+            const img = document.createElement("img");
+            img.src = `https://flagcdn.com/w40/${f.label}.png`;
+            img.className = "mini-flag";
+            document.getElementById("elimination-footer").appendChild(img);
+
+            World.remove(engine.world,f);
+            flags.splice(i,1);
+        }
+    }
+
+    if(flags.length===1){
+        gameOver=true;
+        const code = flags[0].label;
+        const fullName = countryNames[code];
+
+        document.getElementById("winner-text").innerText = fullName;
+        document.getElementById("winner-flag").src =
+            `https://flagcdn.com/w160/${code}.png`;
+
+        document.getElementById("winner-screen").style.display="block";
+        announce(fullName);
+        startCountdown();
+    }
+});
+
+Render.run(render);
+Runner.run(Runner.create(), engine);
+</script>
+</body>
+</html>
